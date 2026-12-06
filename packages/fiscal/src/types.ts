@@ -37,7 +37,8 @@ export interface Context {
   davDate: string;
   origem: "UE" | "terceiro";
   vendedor: "particular" | "margem" | "geral";
-  comprador: "particular" | "empresa";
+  /** "empresa" = revenda/aluguer (IVA dedutível); "empresa_uso" = uso próprio (IVA não dedutível em ligeiros de passageiros) */
+  comprador: "particular" | "empresa" | "empresa_uso";
   /** Transporte até Portugal, em euros */
   transport: number;
   /** Data de chegada a Portugal, YYYY-MM-DD */
@@ -74,6 +75,11 @@ export interface Result {
   isvParts: Line[];
   ivaLine: Line;
   iva: number;
+  /** IVA que a empresa deduz (não conta para o custo), cêntimos */
+  ivaDedutivel: number;
+  /** Tudo o que sai do bolso, incluindo IVA dedutível, cêntimos */
+  desembolso: number;
+  comprador: Context["comprador"];
   legal: Line[];
   legalTotal: number;
   total: number;
@@ -81,5 +87,9 @@ export interface Result {
   novoIVA: boolean;
   ageMonths: number;
   iuc: { amount: number | null; note: string } | null;
+  /** Particular: preço PT − custo. Empresa (revenda): lucro depois do IVA da venda. */
   diff?: number;
+  revenda?: Revenda | null;
 }
+
+export interface Revenda { regime: "geral" | "margem"; ivaVenda: number; lucro: number; legal: string }
