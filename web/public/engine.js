@@ -17,7 +17,8 @@
     fmt0: () => fmt0,
     fmtDate: () => fmtDate,
     fmtPlain: () => fmtPlain,
-    precoMaximo: () => precoMaximo
+    precoMaximo: () => precoMaximo,
+    revenda: () => revenda
   });
 
   // src/engine.ts
@@ -96,7 +97,8 @@
     const refDate = ctx.davDate;
     const isEU = ctx.origem === "UE";
     const ageMonths = v.firstReg ? monthsBetween(v.firstReg, refDate) : 0;
-    const novoIVA = !v.firstReg || ageMonths <= 6 || (v.km || 0) <= 6e3;
+    const kmKnown = typeof v.km === "number" && v.km > 0;
+    const novoIVA = !v.firstReg || ageMonths <= 6 || kmKnown && v.km <= 6e3;
     let isvCents = 0;
     const isvParts = [];
     if (v.tipo === "moto") {
@@ -218,7 +220,8 @@
     }
     const price = c(v.price || 0), transport = c(ctx.transport || 0);
     let priceNet = price;
-    const empresa = ctx.comprador === "empresa";
+    const empresa = ctx.comprador === "empresa" || ctx.comprador === "empresa_uso";
+    const dedutivel = ctx.comprador === "empresa";
     if (ctx.vendedor === "geral" && isEU) {
       if (empresa) priceNet = Math.round(price / (1 + (ctx.ivaOrigem || 19) / 100));
     }
@@ -235,7 +238,7 @@
         code: "IVA",
         label: "IVA 23% (meio de transporte novo)",
         amount: ivaCents,
-        explanation: `At\xE9 6 meses ou at\xE9 6 000 km conta como "novo" para IVA: paga 23% em Portugal sobre pre\xE7o + transporte + ISV${empresa ? ", em autoliquida\xE7\xE3o e dedut\xEDvel nos termos do CIVA" : ""}.`,
+        explanation: `At\xE9 6 meses ou at\xE9 6 000 km conta como "novo" para IVA: paga 23% em Portugal sobre pre\xE7o + transporte + ISV${empresa ? `, em autoliquida\xE7\xE3o${dedutivel ? " e dedut\xEDvel" : " (n\xE3o dedut\xEDvel em uso pr\xF3prio)"}` : ""}.`,
         legal: LEX.ivaNovo
       };
       alerts.push(alert("novo", "warn", 'Conta como "novo" para IVA', "Com \u2264 6 meses ou \u2264 6 000 km paga 23% de IVA em Portugal, mesmo que o vendedor j\xE1 tenha cobrado IVA l\xE1 fora (pede-o de volta no pa\xEDs de origem)."));
@@ -245,7 +248,7 @@
       ivaLine = { code: "IVA", label: "IVA \xB7 regime da margem", amount: 0, explanation: "O IVA da origem j\xE1 est\xE1 inclu\xEDdo no pre\xE7o e n\xE3o \xE9 dedut\xEDvel. Nada a pagar em Portugal.", legal: LEX.ivaMargem };
     } else if (empresa) {
       ivaCents = Math.round(priceNet * RULESET.iva);
-      ivaLine = { code: "IVA", label: "IVA 23% \xB7 autoliquida\xE7\xE3o", amount: ivaCents, explanation: "Revendedor em regime geral vende isento a empresa portuguesa; a empresa autoliquida 23% (dedut\xEDvel nos termos do CIVA). Pre\xE7o considerado sem o IVA da origem.", legal: LEX.ivaGeral };
+      ivaLine = { code: "IVA", label: "IVA 23% \xB7 autoliquida\xE7\xE3o", amount: ivaCents, explanation: `Revendedor em regime geral vende isento a empresa portuguesa; a empresa autoliquida 23%${dedutivel ? " e deduz o mesmo valor (atividade de revenda/aluguer)" : ", que n\xE3o \xE9 dedut\xEDvel em ligeiros de passageiros para uso pr\xF3prio"}. Pre\xE7o considerado sem o IVA da origem.`, legal: LEX.ivaGeral };
       alerts.push(alert("dedutivel", "info", "Use o pre\xE7o sem IVA", 'Comprador empresa e vendedor profissional em regime geral: o an\xFAncio costuma indicar "MwSt. ausweisbar" / "TVA r\xE9cup\xE9rable". A fatura deve vir sem IVA com o seu NIF intracomunit\xE1rio.'));
     } else {
       ivaLine = { code: "IVA", label: "IVA \xB7 pago na origem", amount: 0, explanation: `Revendedor em regime geral vendendo a particular: paga o IVA do pa\xEDs de origem, j\xE1 inclu\xEDdo no pre\xE7o. Nada a pagar em Portugal.`, legal: "RITI, art. 1.\xBA e 8.\xBA" };
@@ -260,6 +263,7 @@
     if (!v.coc) alerts.push(alert("coc", "crit", "Sem COC confirmado", "Pe\xE7a o Certificado de Conformidade ao vendedor ou ao fabricante antes de pagar. Sem ele: homologa\xE7\xE3o individual, taxa de 165 \u20AC e semanas a mais."));
     if (v.tipo !== "moto" && v.prop !== "BEV" && (est.has("co2") || est.has("norma"))) alerts.push(alert("co2", "warn", "CO\u2082 por confirmar", "O valor ou a norma (WLTP/NEDC) v\xEAm do an\xFAncio ou s\xE3o estimados. O ISV pode variar milhares de euros: confirme no COC."));
     if (v.tipo !== "moto" && v.fuel === "gasoleo" && v.prop !== "BEV" && !v.particulas) alerts.push(alert("part", "warn", "Gas\xF3leo sem dado de part\xEDculas", "Conta-se +500 \u20AC at\xE9 haver prova no COC de part\xEDculas < 0,001 g/km (a maioria dos Euro 6 com filtro cumpre)."));
+    if (!kmKnown && v.firstReg && !novoIVA) alerts.push(alert("km", "warn", "Quil\xF3metros por confirmar", "Sem km assume-se usado para IVA. Se a viatura tiver at\xE9 6 000 km conta como nova e paga 23% de IVA em Portugal."));
     if (!isEU) alerts.push(alert("terceiro", "crit", "Origem fora da UE", `${ctx.dutyZero ? "Direitos a 0% s\xF3 com prova de origem preferencial (acordos UE\u2013Reino Unido, Su\xED\xE7a, Noruega, Jap\xE3o)" : `Direitos aduaneiros de ${Math.round(RULESET.direitosAduaneiros[v.tipo === "moto" ? "moto" : "carro"] * 100)}% (taxa geral; com prova de origem preferencial pode ser 0%)`}, IVA de 23% e nenhuma redu\xE7\xE3o por idade no ISV. Desalfandegamento obrigat\xF3rio, idealmente com despachante.`));
     if (ctx.arrival) {
       const due = addBusinessDays(ctx.arrival, 20);
@@ -267,7 +271,9 @@
     }
     const sum = (a) => a.reduce((s, l) => s + l.amount, 0);
     const legalCents = sum(legal);
-    const total = priceNet + transport + dutyCents + isvCents + ivaCents + legalCents;
+    const desembolso = priceNet + transport + dutyCents + isvCents + ivaCents + legalCents;
+    const ivaDedutivel = dedutivel ? ivaCents : 0;
+    const total = desembolso - ivaDedutivel;
     const out = {
       ruleset: RULESET.id,
       refDate,
@@ -278,16 +284,35 @@
       isvParts,
       ivaLine,
       iva: ivaCents,
+      ivaDedutivel,
+      desembolso,
       legal,
       legalTotal: legalCents,
       total,
       alerts,
       novoIVA,
       ageMonths,
+      comprador: ctx.comprador || "particular",
       iuc: v.tipo === "moto" ? null : calcIUC(v)
     };
-    if (ctx.ptPrice) out.diff = c(ctx.ptPrice) - total;
+    if (ctx.ptPrice) {
+      out.revenda = revenda(out, c(ctx.ptPrice));
+      out.diff = out.revenda ? out.revenda.lucro : c(ctx.ptPrice) - total;
+    }
     return out;
+  }
+  function revenda(r, ptCents) {
+    if (r.comprador !== "empresa" || !ptCents) return null;
+    const geral = r.ivaDedutivel > 0;
+    const compra = r.price + r.duty;
+    const base = geral ? ptCents : Math.max(0, ptCents - compra);
+    const ivaVenda = Math.round(base * RULESET.iva / (1 + RULESET.iva));
+    return {
+      regime: geral ? "geral" : "margem",
+      ivaVenda,
+      lucro: ptCents - ivaVenda - r.total,
+      legal: geral ? "CIVA, art. 16.\xBA e 18.\xBA" : "DL 199/96 (regime da margem), art. 16.\xBA"
+    };
   }
   function calcIUC(v) {
     if (v.prop === "BEV") return { amount: 0, note: "El\xE9tricos est\xE3o isentos de IUC." };
@@ -307,11 +332,13 @@
     const fixed = probe.total;
     const budget = c(budgetEur);
     let factor = 1;
-    if (ctx.origem !== "UE") factor = (1 + (ctx.dutyZero ? 0 : RULESET.direitosAduaneiros[v.tipo === "moto" ? "moto" : "carro"])) * (1 + RULESET.iva);
-    else if (probe.novoIVA) factor = 1 + RULESET.iva;
-    else if (ctx.vendedor === "geral" && ctx.comprador === "empresa") factor = 1 + RULESET.iva;
+    const empresa = ctx.comprador === "empresa" || ctx.comprador === "empresa_uso";
+    const ivaF = ctx.comprador === "empresa" ? 1 : 1 + RULESET.iva;
+    if (ctx.origem !== "UE") factor = (1 + (ctx.dutyZero ? 0 : RULESET.direitosAduaneiros[v.tipo === "moto" ? "moto" : "carro"])) * ivaF;
+    else if (probe.novoIVA) factor = ivaF;
+    else if (ctx.vendedor === "geral" && empresa) factor = ivaF;
     let p = Math.floor((budget - fixed) / factor);
-    if (ctx.vendedor === "geral" && ctx.comprador === "empresa" && ctx.origem === "UE" && !probe.novoIVA) p = Math.floor(p * (1 + (ctx.ivaOrigem || 19) / 100));
+    if (ctx.vendedor === "geral" && empresa && ctx.origem === "UE" && !probe.novoIVA) p = Math.floor(p * (1 + (ctx.ivaOrigem || 19) / 100));
     return { max: p, isv: probe.isv };
   }
   function easter(y) {

@@ -82,3 +82,55 @@ describe("Prazos e cálculo inverso", () => {
     expect(calcular({ ...golf, price: max / 100 + 1 }, ctx).total).toBeGreaterThan(2400000);
   });
 });
+
+// Negócio real testado a 06/12/2026: BMW 320d Touring 10/2021, 166 500 km, 16 990 € (DE), CO₂ 135 g/km WLTP.
+describe("IVA: km, empresa e revenda", () => {
+  const bmw: Vehicle = { tipo: "carro", fuel: "gasoleo", prop: "ICE", cc: 1995, co2: 135, norma: "WLTP", particulas: true, firstReg: "2021-10-15", km: 166500, price: 16990, coc: true };
+  const c2: Context = { ...ctx, davDate: "2027-01-15", arrival: "2027-01-05", transport: 1000, custos: { inspecao: 93.52, registo: 55.30, chapas: 20, despachante: 0 }, ptPrice: 22988, ivaOrigem: 19 };
+  it("caso de referência confere com o cálculo à mão", () => {
+    const r = calcular(bmw, c2);
+    expect(r.isv).toBe(307998);
+    expect(r.total).toBe(2128380);
+    expect(r.diff).toBe(2298800 - 2128380);
+  });
+  it("km em branco não torna um usado em \"novo\" para IVA", () => {
+    for (const km of [0, undefined]) {
+      const r = calcular({ ...bmw, km }, c2);
+      expect(r.novoIVA).toBe(false);
+      expect(r.iva).toBe(0);
+      expect(r.alerts.some(a => a.code === "km")).toBe(true);
+    }
+    expect(calcular({ ...bmw, km: 5000 }, c2).novoIVA).toBe(true);
+    expect(calcular({ ...bmw, km: 0, firstReg: "2026-10-01" }, c2).novoIVA).toBe(true);
+  });
+  it("empresa de revenda: IVA autoliquidado é dedutível e sai do custo", () => {
+    const r = calcular(bmw, { ...c2, vendedor: "geral", comprador: "empresa" });
+    expect(r.iva).toBe(328378);
+    expect(r.ivaDedutivel).toBe(328378);
+    expect(r.total).toBe(1857111);
+    expect(r.desembolso).toBe(1857111 + 328378);
+  });
+  it("empresa em uso próprio: IVA de ligeiro de passageiros não é dedutível", () => {
+    const r = calcular(bmw, { ...c2, vendedor: "geral", comprador: "empresa_uso" });
+    expect(r.ivaDedutivel).toBe(0);
+    expect(r.total).toBe(2185489);
+  });
+  it("revenda na margem: IVA sobre (venda − compra), sem descontar ISV", () => {
+    const r = calcular(bmw, { ...c2, comprador: "empresa" });
+    expect(r.revenda).toEqual(expect.objectContaining({ regime: "margem", ivaVenda: 112158 }));
+    expect(r.diff).toBe(2298800 - 112158 - 2128380);
+  });
+  it("revenda em regime geral: IVA = 23/123 do preço de venda", () => {
+    const r = calcular(bmw, { ...c2, vendedor: "geral", comprador: "empresa" });
+    expect(r.revenda).toEqual(expect.objectContaining({ regime: "geral", ivaVenda: 429857 }));
+    expect(r.diff).toBe(2298800 - 429857 - 1857111);
+  });
+  it("preço máximo devolve o orçamento em todos os perfis", () => {
+    const perfis: Partial<Context>[] = [{}, { comprador: "empresa" }, { vendedor: "geral", comprador: "empresa" }, { vendedor: "geral", comprador: "empresa_uso" }, { origem: "terceiro" }, { origem: "terceiro", comprador: "empresa" }];
+    for (const o of perfis) {
+      const cx = { ...c2, ...o, ptPrice: 0 };
+      const pm = precoMaximo(bmw, cx, 25000);
+      expect(Math.abs(calcular({ ...bmw, price: pm.max / 100 }, cx).total - 2500000)).toBeLessThan(300);
+    }
+  });
+});

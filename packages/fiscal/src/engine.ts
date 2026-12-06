@@ -1,7 +1,7 @@
 // Motor fiscal (puro, sem I/O). Valores em cêntimos inteiros.
 // Nenhuma taxa, escalão ou prazo vive fora do RULESET. Ver CLAUDE.md.
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import type { Vehicle, Context, Result, Line, Alert } from "./types";
+import type { Vehicle, Context, Result, Line, Alert, Revenda } from "./types";
 export const RULESET = {
   id: "PT-2026.1",
   validFrom: "2026-01-01",
@@ -78,7 +78,9 @@ export function calcular(v: Vehicle, ctx: Context): Result {
   const refDate = ctx.davDate;
   const isEU = ctx.origem === "UE";
   const ageMonths = v.firstReg ? monthsBetween(v.firstReg, refDate) : 0;
-  const novoIVA = !v.firstReg || ageMonths <= 6 || (v.km || 0) <= 6000;
+  // km em branco (0/undefined) = desconhecido: não pode, sozinho, tornar a viatura "nova" para IVA
+  const kmKnown = typeof v.km === "number" && v.km > 0;
+  const novoIVA = !v.firstReg || ageMonths <= 6 || (kmKnown && (v.km as number) <= 6000);
 
   // ---------- ISV ----------
   let isvCents = 0;
@@ -166,7 +168,9 @@ export function calcular(v: Vehicle, ctx: Context): Result {
   // ---------- Preço, transporte, IVA, direitos ----------
   const price = c(v.price || 0), transport = c(ctx.transport || 0);
   let priceNet = price;
-  const empresa = ctx.comprador === "empresa";
+  // "empresa" = revenda/aluguer (IVA dedutível, CIVA art. 21.º, n.º 2, al. a)); "empresa_uso" = uso próprio (IVA de ligeiros de passageiros não dedutível, art. 21.º, n.º 1, al. a))
+  const empresa = ctx.comprador === "empresa" || ctx.comprador === "empresa_uso";
+  const dedutivel = ctx.comprador === "empresa";
   if (ctx.vendedor === "geral" && isEU) {
     // revendedor regime geral: vende sem IVA a empresas (autoliquida em PT); a particulares cobra IVA da origem incluído
     if (empresa) priceNet = Math.round(price / (1 + (ctx.ivaOrigem || 19) / 100));
@@ -181,7 +185,7 @@ export function calcular(v: Vehicle, ctx: Context): Result {
   } else if (novoIVA) {
     ivaCents = Math.round((priceNet + transport + isvCents) * RULESET.iva);
     ivaLine = { code: "IVA", label: "IVA 23% (meio de transporte novo)", amount: ivaCents,
-      explanation: `Até 6 meses ou até 6 000 km conta como "novo" para IVA: paga 23% em Portugal sobre preço + transporte + ISV${empresa ? ", em autoliquidação e dedutível nos termos do CIVA" : ""}.`, legal: LEX.ivaNovo };
+      explanation: `Até 6 meses ou até 6 000 km conta como "novo" para IVA: paga 23% em Portugal sobre preço + transporte + ISV${empresa ? `, em autoliquidação${dedutivel ? " e dedutível" : " (não dedutível em uso próprio)"}` : ""}.`, legal: LEX.ivaNovo };
     alerts.push(alert("novo", "warn", "Conta como \"novo\" para IVA", "Com ≤ 6 meses ou ≤ 6 000 km paga 23% de IVA em Portugal, mesmo que o vendedor já tenha cobrado IVA lá fora (pede-o de volta no país de origem)."));
   } else if (ctx.vendedor === "particular") {
     ivaLine = { code: "IVA", label: "IVA · fora do campo", amount: 0, explanation: "Usado comprado a particular noutro país da UE: não há IVA em Portugal.", legal: "RITI, art. 1.º" };
@@ -189,7 +193,7 @@ export function calcular(v: Vehicle, ctx: Context): Result {
     ivaLine = { code: "IVA", label: "IVA · regime da margem", amount: 0, explanation: "O IVA da origem já está incluído no preço e não é dedutível. Nada a pagar em Portugal.", legal: LEX.ivaMargem };
   } else if (empresa) {
     ivaCents = Math.round(priceNet * RULESET.iva);
-    ivaLine = { code: "IVA", label: "IVA 23% · autoliquidação", amount: ivaCents, explanation: "Revendedor em regime geral vende isento a empresa portuguesa; a empresa autoliquida 23% (dedutível nos termos do CIVA). Preço considerado sem o IVA da origem.", legal: LEX.ivaGeral };
+    ivaLine = { code: "IVA", label: "IVA 23% · autoliquidação", amount: ivaCents, explanation: `Revendedor em regime geral vende isento a empresa portuguesa; a empresa autoliquida 23%${dedutivel ? " e deduz o mesmo valor (atividade de revenda/aluguer)" : ", que não é dedutível em ligeiros de passageiros para uso próprio"}. Preço considerado sem o IVA da origem.`, legal: LEX.ivaGeral };
     alerts.push(alert("dedutivel", "info", "Use o preço sem IVA", "Comprador empresa e vendedor profissional em regime geral: o anúncio costuma indicar \"MwSt. ausweisbar\" / \"TVA récupérable\". A fatura deve vir sem IVA com o seu NIF intracomunitário."));
   } else {
     ivaLine = { code: "IVA", label: "IVA · pago na origem", amount: 0, explanation: `Revendedor em regime geral vendendo a particular: paga o IVA do país de origem, já incluído no preço. Nada a pagar em Portugal.`, legal: "RITI, art. 1.º e 8.º" };
@@ -208,6 +212,7 @@ export function calcular(v: Vehicle, ctx: Context): Result {
   if (!v.coc) alerts.push(alert("coc", "crit", "Sem COC confirmado", "Peça o Certificado de Conformidade ao vendedor ou ao fabricante antes de pagar. Sem ele: homologação individual, taxa de 165 € e semanas a mais."));
   if (v.tipo !== "moto" && v.prop !== "BEV" && (est.has("co2") || est.has("norma"))) alerts.push(alert("co2", "warn", "CO₂ por confirmar", "O valor ou a norma (WLTP/NEDC) vêm do anúncio ou são estimados. O ISV pode variar milhares de euros: confirme no COC."));
   if (v.tipo !== "moto" && v.fuel === "gasoleo" && v.prop !== "BEV" && !v.particulas) alerts.push(alert("part", "warn", "Gasóleo sem dado de partículas", "Conta-se +500 € até haver prova no COC de partículas < 0,001 g/km (a maioria dos Euro 6 com filtro cumpre)."));
+  if (!kmKnown && v.firstReg && !novoIVA) alerts.push(alert("km", "warn", "Quilómetros por confirmar", "Sem km assume-se usado para IVA. Se a viatura tiver até 6 000 km conta como nova e paga 23% de IVA em Portugal."));
   if (!isEU) alerts.push(alert("terceiro", "crit", "Origem fora da UE", `${ctx.dutyZero ? "Direitos a 0% só com prova de origem preferencial (acordos UE–Reino Unido, Suíça, Noruega, Japão)" : `Direitos aduaneiros de ${Math.round(RULESET.direitosAduaneiros[v.tipo === "moto" ? "moto" : "carro"] * 100)}% (taxa geral; com prova de origem preferencial pode ser 0%)`}, IVA de 23% e nenhuma redução por idade no ISV. Desalfandegamento obrigatório, idealmente com despachante.`));
   if (ctx.arrival) {
     const due = addBusinessDays(ctx.arrival, 20);
@@ -217,15 +222,37 @@ export function calcular(v: Vehicle, ctx: Context): Result {
   // ---------- Totais ----------
   const sum = (a: Line[]) => a.reduce((s, l) => s + l.amount, 0);
   const legalCents = sum(legal);
-  const total = priceNet + transport + dutyCents + isvCents + ivaCents + legalCents;
+  const desembolso = priceNet + transport + dutyCents + isvCents + ivaCents + legalCents;
+  // IVA dedutível não é custo: a empresa recupera-o na declaração periódica
+  const ivaDedutivel = dedutivel ? ivaCents : 0;
+  const total = desembolso - ivaDedutivel;
   const out: Result = {
     ruleset: RULESET.id, refDate,
-    price: priceNet, transport, duty: dutyCents, isv: isvCents, isvParts, ivaLine, iva: ivaCents, legal, legalTotal: legalCents,
-    total, alerts, novoIVA, ageMonths,
+    price: priceNet, transport, duty: dutyCents, isv: isvCents, isvParts, ivaLine, iva: ivaCents, ivaDedutivel, desembolso, legal, legalTotal: legalCents,
+    total, alerts, novoIVA, ageMonths, comprador: ctx.comprador || "particular",
     iuc: v.tipo === "moto" ? null : calcIUC(v),
   };
-  if (ctx.ptPrice) out.diff = c(ctx.ptPrice) - total;
+  if (ctx.ptPrice) {
+    out.revenda = revenda(out, c(ctx.ptPrice));
+    out.diff = out.revenda ? out.revenda.lucro : c(ctx.ptPrice) - total;
+  }
   return out;
+}
+
+/**
+ * Revenda em Portugal por empresa (comprador "empresa"): IVA da venda e lucro, em cêntimos.
+ * - Compra com IVA dedutível (autoliquidação ou importação): vende em regime geral, IVA = 23/123 do preço de venda.
+ * - Compra sem IVA dedutível (particular, regime da margem, IVA pago na origem): regime da margem,
+ *   IVA = 23/123 de (venda − preço de compra); ISV, transporte e legalização não entram no preço de compra (DL 199/96, art. 16.º).
+ */
+export function revenda(r: Result, ptCents: number): Revenda | null {
+  if (r.comprador !== "empresa" || !ptCents) return null;
+  const geral = r.ivaDedutivel > 0;
+  const compra = r.price + r.duty;
+  const base = geral ? ptCents : Math.max(0, ptCents - compra);
+  const ivaVenda = Math.round(base * RULESET.iva / (1 + RULESET.iva));
+  return { regime: geral ? "geral" : "margem", ivaVenda, lucro: ptCents - ivaVenda - r.total,
+    legal: geral ? "CIVA, art. 16.º e 18.º" : "DL 199/96 (regime da margem), art. 16.º" };
 }
 
 export function calcIUC(v: Vehicle): { amount: number | null; note: string } | null {
@@ -248,11 +275,13 @@ export function precoMaximo(v: Vehicle, ctx: Context, budgetEur: number): { max:
   const fixed = probe.total; // tudo exceto o preço (com IVA sobre transporte/ISV se aplicável)
   const budget = c(budgetEur);
   let factor = 1;
-  if (ctx.origem !== "UE") factor = (1 + (ctx.dutyZero ? 0 : RULESET.direitosAduaneiros[v.tipo === "moto" ? "moto" : "carro"])) * (1 + RULESET.iva);
-  else if (probe.novoIVA) factor = 1 + RULESET.iva;
-  else if (ctx.vendedor === "geral" && ctx.comprador === "empresa") factor = 1 + RULESET.iva; // sobre o preço líquido
+  const empresa = ctx.comprador === "empresa" || ctx.comprador === "empresa_uso";
+  const ivaF = ctx.comprador === "empresa" ? 1 : 1 + RULESET.iva; // IVA dedutível não conta para o custo
+  if (ctx.origem !== "UE") factor = (1 + (ctx.dutyZero ? 0 : RULESET.direitosAduaneiros[v.tipo === "moto" ? "moto" : "carro"])) * ivaF;
+  else if (probe.novoIVA) factor = ivaF;
+  else if (ctx.vendedor === "geral" && empresa) factor = ivaF; // sobre o preço líquido
   let p = Math.floor((budget - fixed) / factor);
-  if (ctx.vendedor === "geral" && ctx.comprador === "empresa" && ctx.origem === "UE" && !probe.novoIVA) p = Math.floor(p * (1 + (ctx.ivaOrigem || 19) / 100));
+  if (ctx.vendedor === "geral" && empresa && ctx.origem === "UE" && !probe.novoIVA) p = Math.floor(p * (1 + (ctx.ivaOrigem || 19) / 100));
   return { max: p, isv: probe.isv };
 }
 

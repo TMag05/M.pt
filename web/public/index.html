@@ -347,7 +347,7 @@ tr.me td { background: var(--field); font-weight: 600; }
                   <option value="geral">Stand · IVA dedutível (regime geral)</option>
                 </select></div>
               <div class="f"><label for="c_comprador">Comprador</label>
-                <select id="c_comprador"><option value="particular">Particular</option><option value="empresa">Empresa (NIF PT)</option></select></div>
+                <select id="c_comprador"><option value="particular">Particular</option><option value="empresa">Empresa · revenda (IVA dedutível)</option><option value="empresa_uso">Empresa · uso próprio</option></select></div>
               <div class="f"><label for="v_price">Preço do anúncio € <span class="src" data-src="price"></span></label><input id="v_price" type="number" inputmode="decimal" min="0" step="50"></div>
               <div class="f"><label for="c_transport">Transporte até PT €</label><input id="c_transport" type="number" inputmode="decimal" min="0" step="50"></div>
               <div class="f"><label for="c_ptPrice">Mesmo modelo em PT €</label><input id="c_ptPrice" type="number" inputmode="decimal" min="0" step="100"></div>
@@ -643,19 +643,23 @@ Schadstoffklasse Euro 6d · Händler · 80331 München`;
     $("r_title").textContent = [S.v.marca, S.v.modelo].filter(Boolean).join(" ") || (moto ? "Moto" : "Carro");
     $("r_total").textContent = fmt0(r.total); $("mbarTotal").textContent = fmt0(r.total);
     let vs = `<span>ISV ${fmt0(r.isv)}</span><span>IVA PT ${fmt0(r.iva)}</span>`;
-    if (r.diff !== undefined) vs = (r.diff >= 0 ? `<span class="pill">Poupa ${fmt0(r.diff)} vs. Portugal</span>` : `<span class="pill bad">Custa mais ${fmt0(-r.diff)} que em Portugal</span>`) + vs;
+    if (r.revenda) vs = (r.diff >= 0 ? `<span class="pill">Lucro ${fmt0(r.diff)} na revenda</span>` : `<span class="pill bad">Prejuízo ${fmt0(-r.diff)} na revenda</span>`) + `<span>IVA da venda ${fmt0(r.revenda.ivaVenda)} (${r.revenda.regime === "margem" ? "margem" : "regime geral"})</span>` + vs;
+    else if (r.diff !== undefined) vs = (r.diff >= 0 ? `<span class="pill">Poupa ${fmt0(r.diff)} vs. Portugal</span>` : `<span class="pill bad">Custa mais ${fmt0(-r.diff)} que em Portugal</span>`) + vs;
     $("r_vs").innerHTML = vs;
     $("r_tables").textContent = `Tabelas ${r.ruleset} · DAV ${fmtDate(r.refDate)}`;
 
     const part = (p) => `<div class="part"><div class="top"><span>${esc(p.label)}</span><span>${fmt(p.amount)}</span></div><p>${esc(p.explanation)}</p>${p.legal ? `<span class="lex">${esc(p.legal)}</span>` : ""}${p.estimated ? `<span class="est">Estimado · confirmar no COC</span>` : ""}</div>`;
     const grp = (k, v, parts, open) => `<details class="grp"${open ? " open" : ""}><summary class="line"><span class="k">${k}</span><span class="v">${fmt(v)}</span></summary>${parts.map(part).join("")}</details>`;
-    let h = `<div class="line"><span class="k">Preço${S.c.vendedor === "geral" && S.c.comprador === "empresa" && ctx.origem === "UE" ? " sem IVA" : ""}</span><span class="v">${fmt(r.price)}</span></div>`;
+    let h = `<div class="line"><span class="k">Preço${S.c.vendedor === "geral" && (S.c.comprador === "empresa" || S.c.comprador === "empresa_uso") && ctx.origem === "UE" ? " sem IVA" : ""}</span><span class="v">${fmt(r.price)}</span></div>`;
     h += `<div class="line"><span class="k">Transporte</span><span class="v">${fmt(r.transport)}</span></div>`;
     if (r.duty) h += `<div class="line"><span class="k">Direitos aduaneiros</span><span class="v">${fmt(r.duty)}</span></div>`;
     h += grp("ISV · Imposto sobre Veículos", r.isv, r.isvParts, true);
     h += grp("IVA", r.iva, [r.ivaLine], false);
     h += grp("Legalização (IMT, inspeção, registo)", r.legalTotal, r.legal, false);
-    h += `<div class="line sum"><span class="k">Total</span><span class="v">${fmt(r.total)}</span></div>`;
+    if (r.ivaDedutivel) h += `<div class="line"><span class="k">IVA dedutível (recupera na declaração periódica)</span><span class="v">${fmt(-r.ivaDedutivel)}</span></div>`;
+    h += `<div class="line sum"><span class="k">${r.ivaDedutivel ? "Custo líquido" : "Total"}</span><span class="v">${fmt(r.total)}</span></div>`;
+    if (r.revenda) h += `<div class="line"><span class="k">Venda em PT ${fmt0(r.revenda.ivaVenda + r.revenda.lucro + r.total)} · IVA da venda (${r.revenda.regime === "margem" ? "23% sobre a margem; ISV e custos não descontam" : "23% regime geral"})</span><span class="v">${fmt(-r.revenda.ivaVenda)}</span></div>
+      <div class="line sum"><span class="k">${r.revenda.lucro >= 0 ? "Lucro" : "Prejuízo"} estimado</span><span class="v">${fmt(r.revenda.lucro)}</span></div>`;
     $("r_lines").innerHTML = h;
 
     const order = { crit: 0, warn: 1, info: 2 };
@@ -674,7 +678,8 @@ Schadstoffklasse Euro 6d · Händler · 80331 München`;
     if (!last) return; const r = last.r;
     const txt = [`Matrícula PT · ${[S.v.marca, S.v.modelo].join(" ")}`, `Custo final legalizado: ${fmt(r.total)}`, `Preço: ${fmt(r.price)} · Transporte: ${fmt(r.transport)}${r.duty ? " · Direitos: " + fmt(r.duty) : ""}`,
       `ISV: ${fmt(r.isv)}`, ...r.isvParts.map(p => `  - ${p.label}: ${fmt(p.amount)}`), `IVA: ${fmt(r.iva)} (${r.ivaLine.label})`, `Legalização: ${fmt(r.legalTotal)}`,
-      r.diff !== undefined ? `Diferença para o preço em PT: ${fmt(r.diff)}` : "", `Tabelas ${r.ruleset}, DAV a ${fmtDate(r.refDate)}. Estimativa; a liquidação oficial é feita pela AT.`].filter(Boolean).join("\n");
+      r.ivaDedutivel ? `IVA dedutível: ${fmt(r.ivaDedutivel)} (desembolso ${fmt(r.desembolso)})` : "",
+      r.revenda ? `IVA da venda (${r.revenda.regime}): ${fmt(r.revenda.ivaVenda)} · Lucro estimado: ${fmt(r.revenda.lucro)}` : r.diff !== undefined ? `Diferença para o preço em PT: ${fmt(r.diff)}` : "", `Tabelas ${r.ruleset}, DAV a ${fmtDate(r.refDate)}. Estimativa; a liquidação oficial é feita pela AT.`].filter(Boolean).join("\n");
     const done = () => toast("Resumo copiado");
     try { navigator.clipboard.writeText(txt).then(done, () => fallbackCopy(txt)); } catch (e) { fallbackCopy(txt); }
   };
@@ -930,10 +935,12 @@ Schadstoffklasse Euro 6d · Händler · 80331 München`;
   function renderPT(r) {
     $("ptLink").href = ptSearchUrl();
     if (!S.pt) return;
-    const total = r.total / 100, pt = S.pt, diff = Math.round(pt.med - total), pct = Math.round(diff / pt.med * 100);
+    const total = r.total / 100, pt = S.pt, rv = revenda(r, Math.round(pt.med * 100));
+    const diff = rv ? Math.round(rv.lucro / 100) : Math.round(pt.med - total), pct = Math.round(diff / pt.med * 100);
     const lo = Math.min(pt.min, total), hi = Math.max(pt.max, total), pos = (v) => hi === lo ? 50 : ((v - lo) / (hi - lo)) * 100;
     $("ptCmp").innerHTML = `<div class="pt-head"><div><span class="lbl">Mediana em Portugal</span><span class="big">${fmt0(pt.med * 100)}</span><small>${pt.ads.length} anúncios · ${fmt0(pt.min * 100)} a ${fmt0(pt.max * 100)}</small></div>
-      <div><span class="lbl">Importar fica</span><span class="big" style="color:${diff >= 0 ? "var(--ok)" : "var(--red)"}">${diff >= 0 ? "−" : "+"}${fmt0(Math.abs(diff) * 100)}</span><small>${diff >= 0 ? `${pct}% abaixo da mediana` : `${-pct}% acima da mediana`}</small></div></div>
+      ${rv ? `<div><span class="lbl">Lucro a revender pela mediana</span><span class="big" style="color:${diff >= 0 ? "var(--ok)" : "var(--red)"}">${diff >= 0 ? "" : "−"}${fmt0(Math.abs(diff) * 100)}</span><small>já sem IVA da venda (${fmt0(rv.ivaVenda)}, ${rv.regime === "margem" ? "regime da margem" : "regime geral"})</small></div>`
+      : `<div><span class="lbl">Importar fica</span><span class="big" style="color:${diff >= 0 ? "var(--ok)" : "var(--red)"}">${diff >= 0 ? "−" : "+"}${fmt0(Math.abs(diff) * 100)}</span><small>${diff >= 0 ? `${pct}% abaixo da mediana` : `${-pct}% acima da mediana`}</small></div>`}</div>
       <div class="pt-bar" role="img" aria-label="Posição do custo de importação face aos preços em Portugal"><span class="rng" style="left:${pos(pt.min)}%;right:${100 - pos(pt.max)}%"></span>${pt.ads.map(a => `<span class="dot" style="left:${pos(a.preco_eur)}%"></span>`).join("")}<span class="med" style="left:${pos(pt.med)}%"></span><span class="me" style="left:${pos(total)}%"></span></div>
       <div class="pt-legend"><span><i class="k-me"></i>Importado ${fmt0(r.total)}</span><span><i class="k-dot"></i>Anúncios PT</span><span><i class="k-med"></i>Mediana</span></div>
       <small class="mono" style="color:var(--muted);font-size:10.5px">Preços pedidos no Standvirtual a ${pt.at.toLocaleDateString("pt-PT")}; o preço final de venda costuma ser mais baixo.</small>`;
@@ -1135,7 +1142,7 @@ Schadstoffklasse Euro 6d · Händler · 80331 München`;
         <div class="meta"><h3>${esc(l.title)}</h3><span>${l.firstReg.slice(5, 7)}/${l.year} · ${l.km.toLocaleString("pt-PT")} km · ${fuelTxt} · ${l.color[0]}</span><span>${sellerTxt[l.seller]} · ${esc(l.source)}</span></div>
         <div class="money">
           <div><span class="lbl">Preço no anúncio</span><span class="p">${fmt0(l.price * 100)}</span><small>ISV ${fmt0(x.r.isv)}${x.r.iva ? " · IVA " + fmt0(x.r.iva) : ""}</small></div>
-          <div><span class="lbl">Final em Portugal</span><span class="t">${fmt0(x.r.total)}</span><small class="${x.r.diff > 0 ? "good" : ""}">${x.r.diff > 0 ? "poupa ~" + fmt0(x.r.diff) : "sem poupança"} vs. PT (est.)</small></div>
+          <div><span class="lbl">Final em Portugal</span><span class="t">${fmt0(x.r.total)}</span><small class="${x.r.diff > 0 ? "good" : ""}">${x.r.revenda ? (x.r.diff > 0 ? "lucro ~" + fmt0(x.r.diff) : "sem lucro") + " na revenda (est.)" : (x.r.diff > 0 ? "poupa ~" + fmt0(x.r.diff) : "sem poupança") + " vs. PT (est.)"}</small></div>
         </div>
         <div class="acts"><a href="${site.url}" target="_blank" rel="noopener noreferrer" title="Em modo demonstração abre a mesma pesquisa no site real">Abrir no ${esc(l.source)} <span>↗</span></a><button type="button" data-i="${i}">Ver cálculo <span>→</span></button></div>
       </article>`;
